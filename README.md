@@ -5,7 +5,7 @@
 </p>
 
 
-3D ucode & library for the N64 using [libdragon](https://github.com/n64brew/libdragon/tree/preview).<br>
+3D ucode & library for the N64 using [RDK](https://github.com/n64brew/realitydevkit/tree/preview).<br>
 The goal of this project is to provide a fast 3D API, offering both low-level access and easy to use high-level functions.<br>
 
 ![](docs/img/clip00.gif) ![](docs/img/clip03.gif) ![](docs/img/clip02.gif) ![](docs/img/clip01.gif)
@@ -61,7 +61,7 @@ To start out, take a look at `examples/01_quad` which is the most basic setup dr
 ## Docs
 
 API docs for functions/structs can be found here: https://hailtododongo.github.io/tiny3d/ <br>
-In general, it is also recommended to include both libdragon and tiny3d in your include path to get proper auto-completion.
+In general, it is also recommended to include both RDK and tiny3d in your include path to get proper auto-completion.
 
 To learn how to write actual games and demos with tiny3d, checkout the example projects under `/examples`.
 
@@ -81,14 +81,14 @@ This can be set during export:
 For a full list of supported settings, see [docs/fast64Settings.md](docs/fast64Settings.md).<br>
 
 ## Build
-Tiny3D requires [libdragon](https://github.com/n64brew/libdragon/tree/preview), specifically the `preview` branch.<br>
+Tiny3D requires [RDK](https://github.com/n64brew/realitydevkit/tree/preview), specifically the `preview` branch.<br>
 Make sure you have that project setup first.
 
 To build Tiny3D, simply run the `build.sh` script in the root directory of the project.
 ```sh
 ./build.sh
 ```
-If you use libdragon inside docker, run this instead:
+If you use RDK inside docker, run this instead:
 ```sh
 libdragon exec ./build.sh
 ```
@@ -109,7 +109,7 @@ If you plan on modifying the ucode, you will need to either install the RSPL tra
 Keep in mind to enable reordering within RSPL to get maximum performance.<br> 
 
 ## Differences to OpenGL 
-If you are already familiar with OpenGL in libdragon, you will notice some key differences in Tiny3D.<br>
+If you are already familiar with OpenGL in RDK, you will notice some key differences in Tiny3D.<br>
 With an existing codebase, this may require changes to the way models are handled and drawn.<br>
 Here are the most important ones:
 
