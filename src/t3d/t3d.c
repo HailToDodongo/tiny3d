@@ -549,17 +549,16 @@ void t3d_tri_draw_strip_and_sync(int16_t* indexBuff, int count)
   t3d_tri_draw_strip_generic(indexBuff, count, true);
 }
 
-void t3d_fog_set_range(float near, float far) {
+// A fog range set before any viewport is attached: the slope is derived from the
+// attached viewport's projection matrix, so remember it and apply it on the next
+// t3d_viewport_attach() instead of asserting.
+static float fogRangeNear = 0.0f;
+static float fogRangeFar = 0.0f;
+static bool fogRangeDeferred = false;
+
+static void t3d_fog_apply_range(float near, float far) {
   uint32_t addrScale  = RSP_T3D_SCREEN_SCALE & 0xFFF;
   uint32_t addrOffset = RSP_T3D_SCREEN_OFFSET & 0xFFF;
-  if(near == 0.0f && far == 0.0f) {
-    t3d_dmem_set_u16(addrScale + 6, 0);       // slope int
-    t3d_dmem_set_u16(addrScale + 14, 0);      // slope fract
-    t3d_dmem_set_u16(addrOffset + 6, 0x80FF); // offset: alpha 255 everywhere
-    return;
-  }
-  assertf(currentViewport, "t3d_fog_set_range needs a viewport to be attached!");
-
   const T3DMat4 *proj = &currentViewport->matProj;
   float a = -proj->m[2][2];
   float b =  proj->m[3][2];
@@ -590,12 +589,40 @@ void t3d_fog_set_range(float near, float far) {
   t3d_dmem_set_u16(addrOffset + 6, (uint32_t)(int16_t)roundf(offset) & 0xFFFF);
 }
 
+void t3d_fog_set_range(float near, float far) {
+  if(near == 0.0f && far == 0.0f) {
+    uint32_t addrScale  = RSP_T3D_SCREEN_SCALE & 0xFFF;
+    uint32_t addrOffset = RSP_T3D_SCREEN_OFFSET & 0xFFF;
+    t3d_dmem_set_u16(addrScale + 6, 0);       // slope int
+    t3d_dmem_set_u16(addrScale + 14, 0);      // slope fract
+    t3d_dmem_set_u16(addrOffset + 6, 0x80FF); // offset: alpha 255 everywhere
+    fogRangeDeferred = false;
+    return;
+  }
+  fogRangeNear = near;
+  fogRangeFar = far;
+  if(!currentViewport) {
+    // fog can be applied from material defs during scene load, before the render
+    // loop attaches a viewport: defer the range until one exists
+    fogRangeDeferred = true;
+    return;
+  }
+  fogRangeDeferred = false;
+  t3d_fog_apply_range(near, far);
+}
+
 void t3d_viewport_attach(T3DViewport *viewport) {
   assertf(viewport != NULL, "Viewport is NULL!");
   currentViewport = viewport;
 
   if(currentViewport->_normScaleW <= 0.0f) {
     currentViewport->_normScaleW = 1.0f;
+  }
+
+  // Flush a fog range that was set before a viewport was attached
+  if(fogRangeDeferred) {
+    fogRangeDeferred = false;
+    t3d_fog_apply_range(fogRangeNear, fogRangeFar);
   }
 
   // Limit draw region
