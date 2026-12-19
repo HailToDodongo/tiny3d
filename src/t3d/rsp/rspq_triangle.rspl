@@ -1,16 +1,17 @@
-// RSPL port of the hand-written 'rspq_triangle.inc' from libdragon
-// Registers are kept as in the original to not mess up code using it
-//
+// This file is originally based on the libdragon version:
+// https://github.com/n64brew/libdragon/blob/preview/include/rsp_rdpq_tri.inc
+// Registers are fixed, since the code calling this relies on them.
+
 // INPUT:
 // * a0,a1,a2: pointer to the triangle structures in DMEM
 // * v0: 0=cull front, 1=cull back, any other value = culling disabled
 // OUTPUT:
 // * s3: pointer to the end of the primitive in the output buffer
-// * s7: next output buffer offset (not pointer), either 0 or 176
+// * s7: next output buffer offset, either 0 or 176
 // CLOBBER:
-// * t0-t6, a0-a3 (+$at, $v01-$v28)
+// * t0-t6, a0-a3, at, v01-v29
 
-// t3d-specific vertex layout (see 'rsp_tiny3d.rspl')
+// vertex layout (see 'rsp_tiny3d.rspl')
 #define VTX_ATTR_XY        0x00
 #define VTX_ATTR_Z         0x04
 #define VTX_ATTR_CLIPFLAGS 0x06
@@ -31,9 +32,6 @@ state
   extern u32 TRI_COMMAND;
   extern u16 RDPQ_TRI_BUFF_OFFSET;
   extern u16 CLIP_BUFFER_TMP;
-  #ifdef T3D_METRICS
-    extern u32 SEGMENT_TABLE;
-  #endif
 
   // libdragon rdpq state (rsp_queue.inc)
   extern u32 RDPQ_CURRENT;
@@ -59,81 +57,60 @@ function T3DCmd_TriDraw(u32<$a0> vert0, u32<$a1> vert1)
 }
 
 /**
- * Build a RDP triangle primitive from 3 screen space vertices, and
- * send it to the RDP for drawing (asynchronously). There is no need
- * to call RDPQ_Send after this call.
+ * Build a RDP triangle from 3 screen space vertices,
+ * and sends it to the RDP async without waiting for the DMA.
  *
- * After this function returns, the DMA to RDRAM of the RDP primitive
- * might be in progress. You can call this function multiple times for
- * multiple triangles. After you finish the batch, make sure to call
- * RDPQ_Triangle_Send_End to wait for the last triangle to finish sending
- * to the RDP.
+ * This can be called multiple times in a row for multiple triangles.
+ * After the last one, call 'RDPQ_Triangle_Send_End' to wait for the DMA
+ * and to let the RDP know about the last triangle.
  */
 function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u8<$v0> cull)
 {
-  #ifdef T3D_METRICS
-  {
-    u32<$t0> counter = load(SEGMENT_TABLE, 8);
-    counter += 1;
-    store(counter, SEGMENT_TABLE, 8);
-    undef counter;
-  }
-  #endif
-
   // vall registers:
-  // X1 Y1 [-- ADDR1  -- -- -- --]
-  // X2 Y2 [-- ADDR2  -- -- -- --]
-  // X3 Y3 [-- ADDR3  -- -- -- --]
-  vec16<$v01> vall1;
-  vec16<$v02> vall2;
-  vec16<$v03> vall3;
+  // X1 Y1 [Z1 ADDR1  RG1 BA1 S1 T1]
+  // X2 Y2 [Z2 ADDR2  RG2 BA2 S2 T2]
+  // X3 Y3 [Z3 ADDR3  RG3 BA3 S3 T3]
+  vec16<$v01> vall1, vall2, vall3;
 
-  // stash the vertex pointers in an unused lane, so that the
-  // sort below also sorts the pointers along with the positions
+  // put vertex pointers in an unused lane,
+  // so the sort below also sorts the pointers
   vall1.w = vtx1;
   vall2.w = vtx2;
+  vall3.w = vtx3;
   vall1.xy = load(vtx1, VTX_ATTR_XY).xy;
   vall2.xy = load(vtx2, VTX_ATTR_XY).xy;
-  vall3.w = vtx3;
   vall3.xy = load(vtx3, VTX_ATTR_XY).xy;
 
   u16<$t3> clip1 = load(vtx1, VTX_ATTR_CLIPFLAGS);
   u16<$t4> clip2 = load(vtx2, VTX_ATTR_CLIPFLAGS);
   u16<$t5> clip3 = load(vtx3, VTX_ATTR_CLIPFLAGS);
 
-  // only the first key needs to be a full broadcast, the others are read via
-  // element-select on the compare's second operand
-  vec16<$v06> vy1 = vall1.y;
-  vec16<$v07> vy2;
-
   clip1 |= clip2;
   clip1 |= clip3;
   undef clip2, clip3;
 
-  // Do a sort-of-three (min, mid, max), using the Y values as key of the sort,
-  // and vallN as values to sort. One compare (vlt, VCC = a < b) per round is enough:
-  // select(a, b) picks the min, select(b, a) with the same VCC picks the max.
-  // On equal keys VCC is 0, so min = b and max = a (same as the vge/vlt pair before).
-  u32<$t0> did_swap_0;
-  u32<$t1> did_swap_1;
+  vec16<$v06> vy1 = vall1.y;
+  vec16<$v07> vy2;
+
+  // Do a sort-of-three (min, mid, max) by Y
+  // select(a, b) picks the min, select(b, a) with the same VCC the max
+  u32<$t0> didSwap0;
+  u32<$t1> didSwap1;
   vec16<$v09> vytmp1;
-  vec16<$v04> valltmp1;
-  vec16<$v05> valltmp2;
+  vec16<$v04> valltmp1, valltmp2;
 
-  vytmp1 = max(vy1, vall2.y); // broadcast max key, needed as first operand in round 3
-  vy1 = min(vy1, vall2.y);
+  vytmp1 = max(vy1, vall2.y);
+  vy1    = min(vy1, vall2.y);
   valltmp1 = select(vall2, vall1);
-  vall1 = select(vall1, vall2);
-  did_swap_0 = get_vcc();
+  vall1    = select(vall1, vall2);
+  didSwap0 = get_vcc();
 
-  // Zeroed with an addition (vaddc) so that VCO is cleared as well, which the
-  // first sort compare (vlt) relies on when vy1==vy2
-  vec16<$v28> vhmlupp = VZERO + VZERO;
+  vec16<$v28> vhmlUpp = VZERO + VZERO;
 
   u16<$s7> buffOffset = load(RDPQ_TRI_BUFF_OFFSET);
 
-  // Cull if any plane has all 3 vertices outside (the rejection codes are
-  // stored negated, so the OR of all three is 0xFF if no plane rejects)
+  // cull if any plane has all 3 vertices outside
+  // (the codes are stored negated, so the OR is 0xFF if no plane rejects)
   u32<$t6> rejCodes = clip1 & 0xFF;
   if(rejCodes != 0xFF)goto JrRa;
   undef rejCodes;
@@ -141,20 +118,16 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   vy1 = min(vy1, vall3.y);
   valltmp2 = select(vall3, vall1);
   vall1 = select(vall1, vall3);
-  did_swap_1 = get_vcc();
+  didSwap1 = get_vcc();
 
   u32<$a3> triCmd = load(TRI_COMMAND);
 
-  // extract the tile (0-7) from the 3 MSBs of the clip code and merge it
-  // into triCmd. tileIdx lives in $t2 across the whole stretch (like the
-  // ref keeps it in $at, which is reserved in rspl); did_swap_2 uses $t5
-  // instead so the two lifetimes cannot collide.
-  u32<$t2> tileIdx = clip1 >> 13;
+  u32<$t2> tileIdx = clip1 >> 13; // tile index (0-7) set by vertex loop
 
   vy2 = min(vytmp1, valltmp2.y);
   vall3 = select(valltmp2, valltmp1);
   vall2 = select(valltmp1, valltmp2);
-  u32<$t5> did_swap_2 = get_vcc();
+  u32<$t5> didSwap2 = get_vcc();
 
   undef vytmp1;
 
@@ -162,23 +135,28 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   u16<$s3> outPtr = buffOffset + CLIP_BUFFER_TMP;
   @Barrier("tri-out") store(vy1.x, outPtr, 6);
 
-  // If any vertex needs clipping, leave it to the clipping code
-  // (label defined in the file including this one)
+  // args: (u32<$a0> ptrVertA, u32<$a1> ptrVertB, u32<$a2> ptrVertC, u32<$t4> clipMask)
   if(clipCodes != 0)goto RDPQ_Triangle_Clip;
   undef clipCodes;
 
-  did_swap_0 ^= did_swap_1;
-  did_swap_0 ^= did_swap_2;
-  undef did_swap_1, did_swap_2;
+  didSwap0 ^= didSwap1;
+  didSwap0 ^= didSwap2;
+  didSwap0 &= 1;
+  undef didSwap1, didSwap2;
+
+  u32<$t1> cullFlip = cull ^ didSwap0;
+  undef didSwap0;
+
+  buffOffset ^= RDP_CMD_MAX_SIZE;
 
   // Build vhml:
-  //    vhml     =   HX HY MX MY    LX LY  0  NZf
+  // vhml = HX HY MX MY    LX LY  0  NZf
   vec16<$v24> vhml = vall3 - vall1;
   undef valltmp1, valltmp2;
   vec16<$v05> vm = vall2 - vall1; // NOTE: reuses the valltmp regs
   vec16<$v04> vl = vall3 - vall2;
 
-  // re-fetch the (now sorted) vertex pointers
+  // read the now sorted vertex pointers
   vtx1 = vall1.w;
   vtx2 = vall2.w;
   vtx3 = vall3.w;
@@ -188,98 +166,81 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   vx12F.x = vall1.x;
   vx12F.z = vall2.x;
 
-  // YL (max Y) is stored straight from the sorted vertex, there is no separate key for it
   @Barrier("tri-out") store(vall3.y, outPtr, 2);
 
-  did_swap_0 &= 1;
-  u32<$t1> cullFlip = cull ^ did_swap_0;
-  undef did_swap_0;
   undef vall1, vall2, vall3;
 
   // Prepare -MY for the crossprod
   VTEMP = VZERO - vm.y;
 
-  // FY.e4 = Y1 (s15.16), only the fraction is needed (see below)
-  vec16<$v26> vfyF = vy1 << 14;
+  // FY.e4 = Y1 (s15.16), only the fraction is needed
   vec16<$v25> vfyI;
-  buffOffset ^= RDP_CMD_MAX_SIZE;
+  vec16<$v26> vfyF = vy1 << 14;
 
   @Barrier("tri-out") store(vy2.x, outPtr, 4);
   undef vy1, vy2;
 
-  // Cross product for the winding order (and 1/NZ later):
+  // cross product for the winding order + 1/NZ later:
   // NZ = MX*HY - MY*HX
-  vec16<$v19> vnzF;
-  vec16<$v18> vnzI;
+  vec16<$v18> vnzI, vnzF;
   vnzF = vm:sint * vhml:sint.y;
   vnzF = vhml:sint +* VTEMP:sint;
   vnzI = get_acc_high();
   vnzF = get_acc_mid();
 
-  // store M/L into the output buffer, load them back into the upper
-  // half of vhml (lanes 2-5), to get all edges into a single register
-
-  // Three-phase fence via two one-way tags: 
-  // the stashed M/L values must be written (tri-oA before) before the combined reload (tri-oA after), 
-  // and only after that reload may the XL/ISL stores overwrite the region (tri-oA2 before/after)
+  // store M/L into the output buffer,
+  // then load them back into the upper half of vhml to get all edges into a single reg.
   @Barrier("tri-oA", before) @Barrier("tri-out") store(vm.xy, outPtr, 8);
   @Barrier("tri-oA", before) @Barrier("tri-out") store(vl.xy, outPtr, 12);
   @Barrier("tri-oA", after) @Barrier("tri-oA2", before) vhml.z = load(outPtr, 8).xyzw;
 
-  // Begin calculating DMEM offsets: color_dmem, tex_dmem, z_dmem.
+  // Begin calculating DMEM offsets: colorDMEM, texDMEM, zDMEM.
   // This will happen throughout the whole function
-  u32<$t4> color_dmem = outPtr + 0x20;
+  u32<$t4> colorDMEM = outPtr + 0x20;
 
   // FY.e0 = floorf(y1) - y1
-  // this is always a negative fraction, so fy_i is always 0xFFFF (or fy_i=fy_f=0):
-  // the vsubc sets VCO when the fraction is non-zero, and 'x - x - VCO' yields exactly
-  // that -1/0 for any x, so no integer part has to be computed (was 'vy1 >> 2' before)
   vfyF = VZERO - vfyF;
   vfyI:sint = vfyF - vfyF;
 
-  vec16<$v08> vwF;
-  vec16<$v07> vwI;
+  vec16<$v07> vwI, vwF;
   vwF.x = load(vtx1, VTX_ATTR_Wf).x;
   vwF.z = load(vtx2, VTX_ATTR_Wf).x;
   vwF.X = load(vtx3, VTX_ATTR_Wf).x;
 
-  // Backface culling: sign of NZ vs. the winding of the sorted verts
   s32<$t0> nzSign = vnzI.x;
 
-  // Prepare a 32-bit number containing the source of the reciprocal.
-  // Notice that we're calculating NR over 1 32-bit input (NZ) and
-  // 3 16-bit inputs (HY, MY, LY), for which we provide 0 in the lower part.
-  // Compute SLOPE vector:
-  // slope    =  1/HY -- 1/MY --   1/LY -- -- 1/NZ
+  // Compute the slope vector:
+  // vslope = 1/HY -- 1/MY --   1/LY -- -- 1/NZ
+  vec16<$v20> vslopeI, vslopeF;
+  vec32<alias(vslopeI), alias(vslopeF)> vslope;
 
   // Calculate the reciprocal of the normal (32-bit)
   undef vnzI, vnzF;
   vec32<$v18> vnz;
-  vec32<$v20> vslope;
   vslope.W = invert_half(vnz).x;
   undef vnz;
 
   // Compute ISH (H slope). 1/HY  (s14.1)
   vslope.x = invert_half(vhml).y;
+
+  // backface culling: sign of NZ vs. the winding of the sorted verts
   @Tag("CullFlipA") asm_op("slt", nzSign, nzSign, ZERO);
   if(nzSign == cullFlip)goto JrRa;
   undef cullFlip;
 
-  // Merge the NZ halves (still live in $v18/$v19) into vhml/vhmlupp only
-  // after the cull check: the values are dead when culled, and doing it here
-  // lets the scheduler place the two vmovs past the cull exit like the
-  // hand-written ref does.
+  // Prepare 32-bit number containing the source of the reciprocal
+  // Notice that we're calculating NR over 1 32-bit input (NZ)
+  // and 3 16-bit inputs (HY, MY, LY), for which we provide 0 in the lower part.
   //    vhml      =   HX HY MX MY    LX LY  0  NZf
-  //    vhmlupp   =    0 0  0  0     0  0   0  NZi
-  vec16<$v19> vnzF;
-  vec16<$v18> vnzI;
+  //    vhmlUpp   =    0 0  0  0     0  0   0  NZi
+  vec16<$v18> vnzI, vnzF;
   vhml.W = vnzF.x;
-  vhmlupp.W = vnzI.x;
+  vhmlUpp.W = vnzI.x;
   undef vnzI, vnzF;
-  // Compute ISM (M slope). 1/MY  (s14.1)
-  vslope.z = invert_half(vm).y;
-  // Compute ISL (L slope). 1/LY  (s14.1)
-  vslope.X = invert_half(vl).y;
+
+  vslope.z = invert_half(vm).y; // Compute ISM (M slope). 1/MY  (s14.1)
+  vslope.X = invert_half(vl).y; // Compute ISL (L slope). 1/LY  (s14.1)
+  undef vm, vl;
 
   vwI.x = load(vtx1, VTX_ATTR_Wi).x;
   vwI.z = load(vtx2, VTX_ATTR_Wi).x;
@@ -292,55 +253,46 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   // Write the left-major flag into triCmd
   @Tag("CullFlipB") nzSign ^= 1;
   nzSign <<= 7;
+  triCmd |= nzSign;
+  undef nzSign;
+
+  // Calculate the pointers to color, tex and z attributes, based on triCmd
+  u32<$t5> texDMEM = triCmd & 0x400;
+  texDMEM >>= 4;
 
   vec16<$v11> vattr3 = load_vec_u8(vtx3, VTX_ATTR_RGBA);
   vec16<$v09> vattr1 = load_vec_u8(vtx1, VTX_ATTR_RGBA);
   vec16<$v10> vattr2 = load_vec_u8(vtx2, VTX_ATTR_RGBA);
 
-  // switch to a 16-bit half view of the slopes for the NR math below
-  undef vslope;
-  vec16<$v21> vslopeF;
-  vec16<$v20> vslopeI;
-
   // Calculate the minimum W (between e0 and e2)
   VTEMP = vwF - vwF.z;
   vwI = min(vwI, vwI.z);
-  triCmd |= nzSign;
   vwF = select(vwF, vwF.z);
-  undef nzSign;
 
-  vec16<$v15> vinvwF;
-  vec16<$v14> vinvwI;
-  vinvwF.Z = load(vtx3, VTX_ATTR_INVWf).x;
-
-  // NR step: t = n * y0 with y0 the vrcp half-reciprocal, so t ~ 0.5.
-  // Only the fraction of t is needed: d = 1 - t is then (0x10000 - tF) as a 0.16
-  // fraction, and the refined value is y1 = 4*y0 * d  (= 2 * (2*y0) * (1 - t)).
-  // Same result as the former (-2*X) * (R*X/2 - 1) form with fewer ops and no
-  // -1/-4 constants (vk1/vmconst).
-  undef vm, vl;
-  vec16<$v03> vtmpF;
-  asm_op("vmudl", vtmpF, vslopeF, vhml.yywwYYWW);
-  asm_op("vmadm", vtmpF, vslopeI, vhml.yywwYYWW);
+  vec16<$v14> vinvwI, vinvwF;
   vinvwF.X = load(vtx1, VTX_ATTR_INVWf).x;
   vinvwF.Y = load(vtx2, VTX_ATTR_INVWf).x;
+  vinvwF.Z = load(vtx3, VTX_ATTR_INVWf).x;
 
-  // Calculate the pointers to color, tex and z attributes, based on triCmd
-  u32<$t5> tex_dmem = triCmd & 0x400;
-  tex_dmem >>= 4;
-
-  vtmpF = vslopeF:ufract +* vhmlupp:sint;   // tF (fraction of t)
-  undef vhmlupp;
+  // NR: x * (2 - r*x)
+  // the reciprocal earlier is half due to vrcp so we actually have x/2 as the input
+  // if we call it h = x/2 we get:
+  // NR: 2h *   (2 - 2rh)
+  //   = 2h * 2*(1 - 1rh)
+  //   = 4h * (1 - rh)
+  vec16<$v03> rh;
+  asm_op("vmudl", rh, vslopeF, vhml.yywwYYWW);
+  asm_op("vmadm", rh, vslopeI, vhml.yywwYYWW);
+  rh = vslopeF:ufract +* vhmlUpp:sint; // fraction
+  undef vhmlUpp;
 
   u32<$t0> negMY = vhml.w;
   u32<$t1> negHX = vhml.x;
 
-  // d = 1 - t  (0x10000 - tF, t is never 0 here)
-  vtmpF = VZERO - vtmpF;
+  // actually 1 - rh, but we can abuse underflow to get the same
+  rh = VZERO - rh;
 
-  // 4*y0 (the vrcp result is the half reciprocal)
-  vslopeF = vslopeF:ufract * VSHIFT:sint.Y;
-  vslopeI = vslopeI:sint +* VSHIFT:sint.Y;
+  vslope *= 4; // 4h
 
   // Calculate the minimum W (between e0 and e4)
   // Now vwI/vwF.e0 contains the minimum W
@@ -348,25 +300,21 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   vwI = min(vwI, vwI.X);
   vwF = select(vwF, vwF.X);
 
+  vinvwI.X = load(vtx1, VTX_ATTR_INVWi).x;
   vinvwI.Y = load(vtx2, VTX_ATTR_INVWi).x;
   vinvwI.Z = load(vtx3, VTX_ATTR_INVWi).x;
-  vinvwI.X = load(vtx1, VTX_ATTR_INVWi).x;
 
-  // y1 = 4*y0 * d
-  vec16<$v19> vnzF;
-  vec16<$v18> vnzI;
-  asm_op("vmudl", VTEMP, vslopeF, vtmpF);
-  vnzI = vslopeI:sint +* vtmpF:ufract;
+  // final mul in "4h * (1 - rh)"
+  vec16<$v18> vnzI, vnzF;
+  asm_op("vmudl", VTEMP, vslopeF, rh);
+  vnzI = vslopeI:sint +* rh:ufract;
   vnzF = get_acc_low();
-  undef vtmpF;
+  undef rh;
 
-  u32<$t6> z_dmem = triCmd & 0x200;
-  z_dmem >>= 3;
-  tex_dmem += color_dmem;
+  u32<$t6> zDMEM = triCmd & 0x200;
+  zDMEM >>= 3;
+  texDMEM += colorDMEM;
 
-  // merge the (early-extracted) tile index into triCmd only here, like the
-  // ref: everything before this point reads the pre-tile triCmd (the tile
-  // bits don't overlap any mask used above)
   triCmd |= tileIdx;
   undef tileIdx;
   @Barrier("tri-out") store(triCmd:u16, outPtr, 0);
@@ -394,7 +342,6 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
 
   undef vwI, vwF;
 
-  // Load the S/T coordinates
   vec16<$v04> vtex1;
   vec16<$v03> vtex2;
   vec16<$v06> vtex3;
@@ -403,11 +350,9 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   vtex3.XY = load(vtx3, VTX_ATTR_ST).xy;
 
   // Finalize the slope divisions by multiplying by the reciprocal.
-  // vhml      =   HX  HY   MX  MY     LX   LY   0   NZf
-  //  *
-  // vnz       =  1/HY --  1/MY --    1/LY --   --- 1/NZ
-  //    =
-  // vslope    =  HX/HY --   MX/MY  --   LX/LY  --     --   --
+  //   vnz       =  1/HY  --  1/MY  --    1/LY  --  --  1/NZ
+  // * vhml      =   HX   HY   MX   MY     LX   LY   0   NZf
+  // = vslope    =  HX/HY --  MX/MY --   LX/LY  --  --   --
   VTEMP = vnzF:ufract * vhml:sint;
   VTEMP = vnzI:sint +* vhml:sint;
   vslopeF = get_acc_mid();
@@ -435,20 +380,17 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   vattr2 = vattr2 >= 0;
   vattr3 = vattr3 >= 0;
 
-  // Prepare the VCC for the select() later (to merge the tex coords into the attributes)
+  // Prepare the VCC for the select() later to merge UVs
   set_vcc(0xCF);
 
   //  vx12  =   X1   --    X2   --       -- --   -- --
   //  slope = HX/HY  --   MX/MY --     LX/LY --  -- --
 
   // Compute XH and XM
-  undef vfyI, vfyF;
-  vec32<$v25> vfy;
-  undef vslopeI, vslopeF;
-  vec32<$v20> vslope;
+  vec32<alias(vfyI), alias(vfyF)> vfy;
   vec32<$v16> vedges = vslope * vfy.X;
 
-  u32<$t3> prim_size = triCmd & 0x100;
+  u32<$t3> primSize = triCmd & 0x100;
   undef triCmd;
   u32<$t1> dmaBusy = get_dma_busy();
 
@@ -470,7 +412,7 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   vx12F <<= 14;
 
   u8<$t0> syncFull = load(RDPQ_SYNCFULL_ONGOING);
-  
+
   @Unlikely if(dmaBusy != 0)
   {
     // Slow path: if RSP DMA is still busy by the time we check for it
@@ -484,22 +426,17 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   }
   undef dmaBusy;
 
-  // z_dmem is only consumed after this point; summed here (instead of next
-  // to the other offset math) so the scheduler may place the addu after the
-  // DMA-wait guard like the hand-written ref.
-  z_dmem += tex_dmem;
-  prim_size >>= 4;
+  // only used after this point, kept below the DMA-wait to allow scheduling it there
+  zDMEM += texDMEM;
+  primSize >>= 4;
 
-  // Move S/T into the attribute vectors, preserving the other components.
-  // The VCC was set to 0xCF before, so that only the S/T elements (.e4/.e5) are merged.
+  // Move S/T into the attribute vectors, the vcc set to 0xCF earlier only merges those here
   vattr1 = select(vattr1, vtex1);
   vattr2 = select(vattr2, vtex2);
   vattr3 = select(vattr3, vtex3);
   undef vtex1, vtex2, vtex3;
 
-  // Store the X2 value in the output (as XL) and the ISL slope. These
-  // overwrite the M/L stash region, so they wait for its reload (tri-oA2),
-  // but are freely schedulable against each other.
+  // Store X2 value in output (as XL) and the ISL slope
   @Barrier("tri-oA2", after) @Barrier("tri-out") store(vslope:sint.X, outPtr, 12);    // ISL_I
   @Barrier("tri-oA2", after) @Barrier("tri-out") store(vx12I.z, outPtr, 8);           // XL_I
   @Barrier("tri-oA2", after) @Barrier("tri-out") store(vslope:ufract.X, outPtr, 14);  // ISL_F
@@ -508,8 +445,7 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   u32<$a0> rdramCur = load(RDPQ_CURRENT);
 
   // Finish computing XH/XM by adding X0/X1
-  undef vx12I, vx12F;
-  vec32<$v22> vx12;
+  vec32<alias(vx12I), alias(vx12F)> vx12;
   vedges += vx12.x;
   undef vx12;
 
@@ -523,12 +459,8 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   }
   undef syncFull;
 
-  // XL_F is stored only after the sync-full check: it has no dependency on
-  // that span, which frees the scheduler to place the store past the skipped
-  // DP_END write like the hand-written ref ($v23 still holds vx12F).
-  vec16<$v23> vx12F;
   @Barrier("tri-oA2", after) @Barrier("tri-out") store(vx12F.z, outPtr, 10);          // XL_F
-  undef vx12F;
+  undef vx12I, vx12F;
 
   // Clear the VCO for the attribute subtractions below
   clear_vcc();
@@ -549,14 +481,13 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   // fixed-point precision that will be required later.
   undef vnzI, vnzF;
   vec32<$v18> vnz;
-  vnz = vnz * 4;
+  vnz *= 4;
 
   u32<$a2> rdramSentinel = load(RDPQ_SENTINEL);
 
   // DX = MA * HY + HA * -MY
-  vec16<$v04> vdxF;
-  vec16<$v03> vdxI;
-  VTEMP = vma:sint * vhml:sint.y;
+  vec16<$v03> vdxI, vdxF;
+  VTEMP = vma:sint  * vhml:sint.y;
   VTEMP = vha:sint +* vhml:sint.w;
   vdxF = get_acc_mid();
   vdxI = get_acc_high();
@@ -588,44 +519,40 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
 
   @Barrier("tri-out") set_dma_addr_rsp(outPtr);
 
-  // DX * 1/N
-  vdx *= vnz.W;
-  // DY * 1/N
-  vdy *= vnz.W;
+  vdx *= vnz.W; // DX * 1/N
+  vdy *= vnz.W; // DY * 1/N
   undef vnz;
 
   // Calculate the final output pointer & setup the DMA addresses
-  prim_size += z_dmem;
-  prim_size -= outPtr;
-  outPtr += prim_size;
+  primSize += zDMEM;
+  primSize -= outPtr;
+  outPtr += primSize;
   @Barrier("tri-out") set_dma_addr_rdram(rdramCur);
 
   store(buffOffset, RDPQ_TRI_BUFF_OFFSET);
   undef buffOffset;
 
   // Compute the final RDRAM pointer, and check if it goes past the sentinel
-  rdramCur += prim_size;
+  rdramCur += primSize;
 
-  // Store the Dx slopes
-  @Barrier("tri-out") store(vdx:ufract.xyzw, color_dmem, 0x18);
-  @Barrier("tri-out") store(vdx:ufract.XYZW, tex_dmem, 0x18);
-  @Barrier("tri-out") store(vdx:sint.xyzw, color_dmem, 0x08);
-  @Barrier("tri-out") store(vdx:sint.XYZW, tex_dmem, 0x08);
+  // Store Dx slopes
+  @Barrier("tri-out") store(vdx:ufract.xyzw, colorDMEM, 0x18);
+  @Barrier("tri-out") store(vdx:ufract.XYZW, texDMEM, 0x18);
+  @Barrier("tri-out") store(vdx:sint.xyzw, colorDMEM, 0x08);
+  @Barrier("tri-out") store(vdx:sint.XYZW, texDMEM, 0x08);
 
   // DE = DX * invsh + DY
   vec32<$v05> vde = vdx +* vslope.x;
-  undef vslope;
+  undef vslope, vslopeI, vslopeF;
 
-  // Store the Dy slopes
-  @Barrier("tri-out") store(vdy:ufract.xyzw, color_dmem, 0x38);
-  // Kept before the @Unlikely branch so it may fill the delay slot; harmless
-  // on the slow path too (same trick as the hand-written reference).
-  @Barrier("tri-out") store(vdy:ufract.XYZW, tex_dmem, 0x38);
+  // Store Dy slopes
+  @Barrier("tri-out") store(vdy:ufract.xyzw, colorDMEM, 0x38);
+  // kept before the branch so it can fill the delay slot (harmless in the slow path)
+  @Barrier("tri-out") store(vdy:ufract.XYZW, texDMEM, 0x38);
 
   // Slow path: when the RDRAM buffer is full (we reached the sentinel),
   // we need to switch buffers. This is basically an inlined version of the
-  // same slow-path in RDPQ_Send. @Unlikely keeps it out-of-line so the
-  // common path falls through instead of branching over it.
+  // same slow-path in RDPQ_Send.
   @Unlikely if(rdramSentinel < rdramCur)
   {
     u32<$a3> savedRA = RA;
@@ -636,11 +563,11 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
     undef otherBuff;
 
     // We are going to call RSPQCmd_RdpSetBuffer. Since it's going to destroy
-    // t0-t3, we need to save prim_size (t3). Notice that we rely on the fact
+    // t0-t3, we need to save primSize (t3). Notice that we rely on the fact
     // that it doesn't destroy t4-t6 (which contain the various DMEM pointers).
     // As a scratch buffer, we use a part of the primitive buffer that will be
     // written later, after this branch.
-    @Barrier("cb-stash") store(prim_size:u8, color_dmem, 0x00);
+    @Barrier("cb-stash") store(primSize:u8, colorDMEM, 0x00);
 
     rdramSentinel = rdramCur + RDPQ_DYNAMIC_BUFFER_SIZE;
     u32<$a1> rdramCurCopy = rdramCur;
@@ -650,8 +577,8 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
     // Restore the primitive size that was stashed away, and change the
     // DMA RDRAM register to use the new buffer instead of the old one.
     @Barrier("tri-out") set_dma_addr_rdram(rdramCur);
-    @Barrier("cb-stash") prim_size:u8 = load(color_dmem, 0x00);
-    rdramCur += prim_size;
+    @Barrier("cb-stash") primSize:u8 = load(colorDMEM, 0x00);
+    rdramCur += primSize;
     RA = savedRA;
   }
   undef rdramSentinel;
@@ -659,37 +586,29 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   // FINAL = vATTR1 + DE * FY
   VTEMP = vattr1:sint * 1;
   vec32<$v01> vfinal = vde +* vfy.X;
-  undef vfy, vattr1;
+  undef vfy, vfyI, vfyF, vattr1;
 
-  @Barrier("tri-out") store(vdy:sint.xyzw, color_dmem, 0x28);
-  @Barrier("tri-out") store(vdy:sint.XYZW, tex_dmem, 0x28);
-  // Store the De slopes
-  @Barrier("tri-out") store(vde:ufract.xyzw, color_dmem, 0x30);
-  @Barrier("tri-out") store(vde:ufract.XYZW, tex_dmem, 0x30);
-  @Barrier("tri-out") store(vde:sint.xyzw, color_dmem, 0x20);
-  @Barrier("tri-out") store(vde:sint.XYZW, tex_dmem, 0x20);
+  @Barrier("tri-out") store(vdy:sint.xyzw, colorDMEM, 0x28);
+  @Barrier("tri-out") store(vdy:sint.XYZW, texDMEM, 0x28);
+  // Store De slopes
+  @Barrier("tri-out") store(vde:ufract.xyzw, colorDMEM, 0x30);
+  @Barrier("tri-out") store(vde:ufract.XYZW, texDMEM, 0x30);
+  @Barrier("tri-out") store(vde:sint.xyzw, colorDMEM, 0x20);
+  @Barrier("tri-out") store(vde:sint.XYZW, texDMEM, 0x20);
 
   // Store the updated RDRAM pointer
   store(rdramCur, RDPQ_CURRENT);
   undef rdramCur;
 
-  // Compact the Z values (int/fract pairs), so that we
-  // can use single 4-byte stores for them below.
-  // (half views of the vec32 slopes for the single-lane moves)
-  undef vdx;
-  vec16<$v04> vdxF;
-  vec16<$v03> vdxI;
-  undef vdy;
-  vec16<$v08> vdyF;
-  vec16<$v07> vdyI;
-  undef vde;
-  vec16<$v06> vdeF;
-  vec16<$v05> vdeI;
-  undef vfinal;
-  vec16<$v02> vfinalF;
-  vec16<$v01> vfinalI;
+  undef vdx, vdy, vde, vfinal;
+
+  vec16<$v03> vdxI, vdxF;
+  vec16<$v07> vdyI, vdyF;
+  vec16<$v05> vdeI, vdeF;
+  vec16<$v01> vfinalI, vfinalF;
   vec16<$v10> vzout;
 
+  // merge Z values, so that we can use single 4-byte stores for them
   vdyF.Z = vdyI.W;
   vdeF.Z = vdeI.W;
   vzout.y = vfinalF.W;
@@ -697,28 +616,18 @@ function RDPQ_Triangle_Send_Async(u32<$a0> vtx1, u32<$a1> vtx2, u32<$a2> vtx3, u
   vzout.w = vdxF.W;
   vzout.z = vdxI.W;
 
-  // Store the Z values
-  @Barrier("tri-out") store(vfinalF.xyzw, color_dmem, 0x10);
-  @Barrier("tri-out") store(vfinalF.XYZW, tex_dmem, 0x10);
-  @Barrier("tri-out") store(vfinalI.xyzw, color_dmem, 0x00);
-  @Barrier("tri-out") store(vfinalI.XYZW, tex_dmem, 0x00);
+  // Store Z values
+  @Barrier("tri-out") store(vfinalF.xyzw, colorDMEM, 0x10);
+  @Barrier("tri-out") store(vfinalF.XYZW, texDMEM, 0x10);
+  @Barrier("tri-out") store(vfinalI.xyzw, colorDMEM, 0x00);
+  @Barrier("tri-out") store(vfinalI.XYZW, texDMEM, 0x00);
 
-  // Store the Z slopes, that were compacted before
-  @Barrier("tri-out") store(vdeF.ZW, z_dmem, 0x08);
-  @Barrier("tri-out") store(vdyF.ZW, z_dmem, 0x0C);
-  prim_size -= 1;
-  @Barrier("tri-out") store(vzout.xyzw, z_dmem, 0x00);
-
-  #ifdef T3D_METRICS
-  {
-    u32<$t0> counter = load(SEGMENT_TABLE, 8+4);
-    counter += 1;
-    store(counter, SEGMENT_TABLE, 8+4);
-    undef counter;
-  }
-  #endif
-
-  @Barrier("tri-out", after) set_dma_write(prim_size);
+  // Store Z slopes
+  @Barrier("tri-out") store(vdeF.ZW, zDMEM, 0x08);
+  @Barrier("tri-out") store(vdyF.ZW, zDMEM, 0x0C);
+  primSize -= 1;
+  @Barrier("tri-out") store(vzout.xyzw, zDMEM, 0x00);
+  @Barrier("tri-out", after) set_dma_write(primSize);
 }
 
 /**
@@ -743,9 +652,8 @@ function RDPQ_Triangle_Send_End()
     rdramCur = load(RDPQ_CURRENT);
   } while(dmaBusy != 0)
 
-  // Written before the goto so it may fill the branch delay slot: storing
-  // RDPQ_CURRENT is harmless during sync-full, only DP_END must be skipped
-  // (same trick as the hand-written reference).
+  // kept before the branch so it can fill the delay slot,
+  // during sync-full only the DP_END write must be skipped
   store(rdramCur, RDPQ_CURRENT);
   if(syncFull != 0)goto JrRa;
 
