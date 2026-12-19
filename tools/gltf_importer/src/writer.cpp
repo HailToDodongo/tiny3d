@@ -279,7 +279,7 @@ void T3DM::writeT3DM(
 
     // write object chunk
     const auto &chunks = modelChunks[m];
-    file.write(insertString(stringTable, chunks.chunks.back().name));
+    file.write(insertString(stringTable, chunks.chunks.empty() ? "?" : chunks.chunks.back().name));
     file.write((uint16_t)chunks.chunks.size());
     file.write(chunks.triCount);
     file.write(matIdx);

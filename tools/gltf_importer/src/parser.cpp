@@ -200,12 +200,15 @@ T3DM::T3DMData T3DM::parseGLTF(const char *gltfPath, const T3DM::Config &config)
       if(prim->indices != nullptr)
       {
         auto acc = prim->indices;
-        auto basePtr = ((uint8_t*)acc->buffer_view->buffer->data) + acc->buffer_view->offset + acc->offset;
-        auto elemSize = Gltf::getDataSize(acc->component_type);
+        if(acc->buffer_view->buffer->data)
+        {
+          auto basePtr = ((uint8_t*)acc->buffer_view->buffer->data) + acc->buffer_view->offset + acc->offset;
+          auto elemSize = Gltf::getDataSize(acc->component_type);
 
-        for(int k = 0; k < acc->count; k++) {
-          indices.push_back(Gltf::readAsU32(basePtr, acc->component_type));
-          basePtr += elemSize;
+          for(int k = 0; k < acc->count; k++) {
+            indices.push_back(Gltf::readAsU32(basePtr, acc->component_type));
+            basePtr += elemSize;
+          }
         }
       }
 
@@ -215,6 +218,7 @@ T3DM::T3DMData T3DM::parseGLTF(const char *gltfPath, const T3DM::Config &config)
       {
         auto attr = &prim->attributes[k];
         auto acc = attr->data;
+        if(!acc->buffer_view->buffer->data)continue;
         auto basePtr = ((uint8_t*)acc->buffer_view->buffer->data) + acc->buffer_view->offset + acc->offset;
         auto elemSize = Gltf::getDataSize(acc->component_type);
         auto stride = acc->stride;
