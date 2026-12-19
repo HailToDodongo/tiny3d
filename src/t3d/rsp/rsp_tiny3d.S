@@ -32,7 +32,7 @@
 #define RDPQ_DYNAMIC_BUFFER_SIZE 65536
 #include <rsp_queue.inc>
 #include <rdpq_macros.h>
-#include "./rspq_triangle.inc"
+#include "./rspq_triangle_rspl.inc"
 
 .set noreorder
 .set noat
@@ -314,17 +314,18 @@ T3DCmd_VertLoad:
   bne $k0, $zero, pointLight                         ## L:491  |     84 | if(isPointLight) {
   ori $ra, $zero, LABEL_T3DCmd_VertLoad_0006         ## L:965  |     85 | if(doMultiply) {
   LABEL_T3DCmd_VertLoad_0006:
-  addiu $s3, $s3, 16                                 ## L:503  |     86 | ptrLight += 16;
-  ori $ra, $zero, LABEL_T3DCmd_VertLoad_0007         ## L:965  |     87 | if(doMultiply) {
-  vmulu $v29, $v04, $v01.h0                          ## L:499  |      ^ | VTEMP = color:ufract  * lightDirScale:ufract.xxxxXXXX;
-  lbu $k0, 15($s3)                                   ## L:505  |     88 | isPointLight =  load(ptrLight, 15);
-  vmacu $v29, $v04, $v01.h1                          ## L:500  |      ^ | VTEMP = color:ufract +* lightDirScale:ufract.yyyyYYYY;
-  vmacu $v29, $v04, $v01.h2                          ## L:501  |     89 | VTEMP = color:ufract +* lightDirScale:ufract.zzzzZZZZ;
-  beq $t9, $s3, loadCurrentMVPMat                    ## L:507  |      ^ | if(mvMatrixLoaded == ptrLight) {
-  lpv $v02, 0, 8, $s3                                ## L:504  |     90 | lightDirVec = load_vec_s8(ptrLight, 8);
+  ori $ra, $zero, LABEL_T3DCmd_VertLoad_0007         ## L:966  |     96 | 
+  vmudh $v29, $v11, $v30.e7                          ## L:500  |      ^ | VTEMP:sint = lightColor:sint * 1;
+  vmacf $v29, $v04, $v01.h0                          ## L:501  |     97 | VTEMP = color:sfract +* lightDirScale:sfract.xxxxXXXX;
+  addiu $s3, $s3, 16                                 ## L:505  |      ^ | ptrLight += 16;
+  vmacf $v29, $v04, $v01.h1                          ## L:502  |     98 | VTEMP = color:sfract +* lightDirScale:sfract.yyyyYYYY;
+  lbu $k0, 15($s3)                                   ## L:507  |      ^ | isPointLight =  load(ptrLight, 15);
+  vmacf $v29, $v04, $v01.h2                          ## L:503  |     99 | VTEMP = color:sfract +* lightDirScale:sfract.zzzzZZZZ;
+  beq $t9, $s3, loadCurrentMVPMat                    ## L:509  |      ^ | if(mvMatrixLoaded == ptrLight) { ## Args: $v27, $v25, $v23, $v21
+  lpv $v02, 0, 8, $s3                                ## L:506  |   *101 | lightDirVec = load_vec_s8(ptrLight, 8);
   LABEL_T3DCmd_VertLoad_0007:
-  bne $s3, $s2, LABEL_T3DCmd_VertLoad_0004           ## L:511  |     91 | lightColor:sint += VTEMP;
-  vadd $v11, $v11, $v29.v                            ## L:511  |    *93 | lightColor:sint += VTEMP;
+  bne $s3, $s2, LABEL_T3DCmd_VertLoad_0004           ## L:513  |    102 | lightColor = max(lightColor, VTEMP);
+  vge $v11, $v11, $v29                               ## L:513  |   *104 | lightColor = max(lightColor, VTEMP);
   LABEL_T3DCmd_VertLoad_0003:
   vch $v29, $v13, $v13.h3                            ## L:524  |     94 | u32 rejCodes = clip(orgPosClip, orgPosClip.wwwwWWWW);
   sdv $v05, 0, 16, $s6                               ## L:553  |      ^ | store(posClip.xyzw, ptrBuffA, 0x10);

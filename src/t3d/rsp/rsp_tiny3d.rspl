@@ -64,7 +64,7 @@
 
 include "rsp_queue.inc"
 include "rdpq_macros.h"
-include "./rspq_triangle.inc"
+include "./rspq_triangle_rspl.inc"
 
 state
 {
@@ -456,12 +456,14 @@ command<4> T3DCmd_VertLoad(u32 bufferSize, u32 rdramVerts, u32 addressInOut)
               lightDirScale, color, mvMatrixLoaded, lightSize);
           }
 
+          VTEMP:sint = lightColor:sint * 1; // fill accumulator with the current color
+
           // usually we want "dot(normal, lightDir) * lighColor"
           // to avoid stalls in the dot product, we do the multiplication only
           // and then accumulate each scaled XYZ value directly instead of first summing them up
-          VTEMP = color:ufract  * lightDirScale:ufract.xxxxXXXX;
-          VTEMP = color:ufract +* lightDirScale:ufract.yyyyYYYY;
-          VTEMP = color:ufract +* lightDirScale:ufract.zzzzZZZZ;
+          VTEMP = color:sfract +* lightDirScale:sfract.xxxxXXXX;
+          VTEMP = color:sfract +* lightDirScale:sfract.yyyyYYYY;
+          VTEMP = color:sfract +* lightDirScale:sfract.zzzzZZZZ;
 
           ptrLight += LIGHT_SIZE;
           lightDirVec = load_vec_s8(ptrLight, 8);
@@ -471,7 +473,7 @@ command<4> T3DCmd_VertLoad(u32 bufferSize, u32 rdramVerts, u32 addressInOut)
             loadCurrentMVPMat(mat0, mat1, mat2, mat3);
           }
 
-          lightColor:sint += VTEMP; // @TODO: pre-fill ACC with lightColor (didn't work as it got *0.99 each iter.)
+          lightColor = max(lightColor, VTEMP); // clamp negative and overflowed colors
 
         } while(ptrLight != ptrLightEnd)
       }

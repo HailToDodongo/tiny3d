@@ -35,7 +35,7 @@
 #define CLIP_FAN_ASYNC_MAX_SIZE 145
 #include <rsp_queue.inc>
 #include <rdpq_macros.h>
-#include "./rspq_triangle.inc"
+#include "./rspq_triangle_rspl.inc"
 
 .set noreorder
 .set noat
