@@ -243,12 +243,12 @@ typedef struct {
  * @return
  */
 static inline T3DModelState t3d_model_state_create() {
-  return (T3DModelState){
-    .lastFogMode = 0xFF,
-    .lastVertFXFunc = T3D_VERTEX_FX_NONE,
-    .lastOtherMode = 0xFF,
-    .lastBlendMode = 0xFFFFFFFF
-  };
+  T3DModelState res = {};
+  res.lastFogMode = 0xFF;
+  res.lastVertFXFunc = T3D_VERTEX_FX_NONE;
+  res.lastOtherMode = 0xFF;
+  res.lastBlendMode = 0xFFFFFFFF;
+  return res;
 }
 
 
@@ -275,7 +275,9 @@ static inline void t3d_model_draw(const T3DModel* model) {
   t3d_model_draw_custom(model, (T3DModelDrawConf){
     .userData = NULL,
     .tileCb = NULL,
-    .filterCb = NULL
+    .filterCb = NULL,
+    .dynTextureCb = NULL,
+    .matrices = NULL,
   });
 }
 

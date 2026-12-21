@@ -184,6 +184,9 @@ void t3d_metrics_fetch(T3DMetrics* data);
  * @return struct with the documented default values
  */
 inline static T3DViewport t3d_viewport_create() {
+  #pragma GCC diagnostic push
+  #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+
   return (T3DViewport){
     ._isCamProjDirty = true,
     .offset = {0, 0},
@@ -193,6 +196,8 @@ inline static T3DViewport t3d_viewport_create() {
     ._bufferCount = 0,
     ._matFP = NULL,
   };
+
+  #pragma GCC diagnostic pop
 }
 
 /**
