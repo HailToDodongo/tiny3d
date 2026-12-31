@@ -69,7 +69,7 @@ namespace Actor
         rdpq_sprite_upload(TILE0, ptTex, &params);
 
         tpx_state_set_tex_params(0, 0);
-        tpx_state_set_scale(0.5f, 0.5f);
+        tpx_state_set_scale(0.25f, 0.25f);
       dplMat = rspq_block_end();
     }
 

@@ -205,7 +205,8 @@ macro mainLoop_tex${LOOP_NAME}()
 
     // offset of the UV, only actually used if it is clipped on the upper or left side
     // since rect-pos can't be negative, we clamp it and need to adjust UVs instead
-    vec16 uvStart = posStart * invW:sint;
+    vec16 uvStart = posStart - screenMin;
+    uvStart = uvStart * invW:sint;
     uvStart >>= 7;
     uvStart = uvStart < 0;
 
